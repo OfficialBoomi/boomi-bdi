@@ -25,7 +25,7 @@ The credential facts — the four `.env` keys, the region→host map, and what a
 
     The environment id there is whichever environment the console is currently showing, so have the user switch to the one they want to work in before copying. `BDI_API_URL` is the API host and is not the console address: it needs the `https://` scheme, no trailing slash, and it must match the account's region — SKILL.md § Credentials lists the four regional hosts. If the user can't produce the environment id, leave that line out for now and see § Finding the environment id below.
 
-2. **Validate.** Run `bdi-env-check.sh` — it checks the vars and makes one live round-trip listing the environments the token can access. A missing-variable or "`.env` not found" error means the file isn't complete yet. A `401` is the same response for a bad token and for the wrong region host, so check the token paste first, then the host. A `403` means the token authenticated but lacks scope or access for that environment — see § Finding the environment id. On success it confirms the selected environment.
+2. **Validate.** Run `bdi-env-check.sh` — it checks the vars and makes one live round-trip to the environments endpoint. A missing-variable or "`.env` not found" error means the file isn't complete yet. A `401` is the same response for a bad token and for the wrong region host, so check the token paste first, then the host. A `403` means the token authenticated but lacks scope or access for that environment — see § Finding the environment id. On success it confirms the selected environment is among those the token can see. If it isn't, it says so and exits non-zero. If it isn't on the fetched page but more pages exist, it exits zero and points to `bdi-env.sh list --all` to check the rest.
 
 3. **Orient.** Tell the user that the environment in `.env` is the only environment you will act on, and that changing environments means editing that file. Then ask what they came to do and point them at the matching capability from SKILL.md § Scope / Capabilities and the reference for that task — don't recite the scripts inventory. A quick read of `bdi-flow.sh activities` optionally shows what's recently been moving data in the environment.
 
@@ -39,7 +39,7 @@ Talk in environment names with the user; the id goes in `.env`. Have the user ad
 
 ## Empty environment list
 
-If `bdi-env-check.sh` authenticates but lists no environments, the token is valid but has no environment grant — an admin grants it access to an environment in the BDI console, then re-run the check. Nothing has been saved, so there's nothing to undo; stop here until the grant is in place.
+If `bdi-env-check.sh` authenticates but reports no environments, the token is valid but has no environment grant — an admin grants it access to an environment in the BDI console, then re-run the check. Nothing has been saved, so there's nothing to undo; stop here until the grant is in place.
 
 ## Already set up
 

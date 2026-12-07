@@ -67,7 +67,7 @@ print_presigned_content() {
   fi
   xtrace_off   # guards the presigned URL from extraction through the fetch
   local url; url=$(json_str "$RESPONSE_BODY" url)
-  [[ -n "$url" ]] || { echo "ERROR: no presigned url in response." >&2; echo "$RESPONSE_BODY" >&2; exit 1; }
+  [[ -n "$url" ]] || { echo "ERROR: no presigned url in response (body withheld: it may carry a presigned URL)." >&2; exit 1; }
   fetch_presigned "$url"
   xtrace_on
 }
@@ -94,7 +94,7 @@ case "$sub" in
     xtrace_off   # guards the upload-slot response body, which carries the presigned URL
     file_id=$(json_str "$RESPONSE_BODY" file_id)
     put_url=$(json_str "$RESPONSE_BODY" url)
-    [[ -n "$file_id" && -n "$put_url" ]] || { echo "ERROR: upload-slot response missing file_id or url." >&2; echo "$RESPONSE_BODY" >&2; exit 1; }
+    [[ -n "$file_id" && -n "$put_url" ]] || { echo "ERROR: upload-slot response missing file_id or url (body withheld: it may carry a presigned URL)." >&2; exit 1; }
 
     # Hop 2: PUT the bytes to the presigned URL. NO auth — the URL carries its own signature.
     echo "upload slot acquired (file_id=$file_id); uploading bytes..." >&2

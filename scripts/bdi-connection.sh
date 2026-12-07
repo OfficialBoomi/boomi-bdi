@@ -167,4 +167,5 @@ if (( RESPONSE_CODE < 200 || RESPONSE_CODE >= 300 )); then
   echo "$RESPONSE_BODY" >&2
   exit 1
 fi
+echo "HTTP $RESPONSE_CODE" >&2
 echo "$RESPONSE_BODY"

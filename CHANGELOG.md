@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.12
+
+- Scripts print `HTTP <code>` to stderr on success, not only on failure
+
+
+## 0.2.11
+
+- `source_to_target_authoring.md` points `knowledge_hub` targets to the boomi-knowledgehub skill and exempts them from the `merge_method` guidance
+
+
+## 0.2.10
+
+- `bdi-env-check.sh` prints the API host and SET/UNSET states, and lists environments (with their ids) only when `BDI_ENVIRONMENT_ID` is unset
+- `bdi-env-check.sh` exits non-zero when the selected environment isn't visible to the token
+
+
+## 0.2.9
+
+- `bdi-logicode.sh` no longer prints a response body that may carry a presigned URL when the URL cannot be extracted
+
+
+## 0.2.8
+
+- Update README disclaimer
+
+
+## 0.2.7
+
+- `bdi-flow.sh` per-run subcommands accept `--run <run-id>` and reject flag-like ids and extra arguments
+
+
 ## 0.2.6
 
 - Make plugin and skill documentation agent-neutral

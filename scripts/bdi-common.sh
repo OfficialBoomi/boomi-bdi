@@ -268,12 +268,14 @@ paginate_get() {
       count=$((count + 1)); next=$(paginate_next "$RESPONSE_BODY")
     done
     printf ']\n'
+    echo "HTTP $RESPONSE_CODE (pages: $count)" >&2
     [[ -n "$next" ]] && echo "WARNING: stopped at --max-pages=$max; more pages remain. Raise --max-pages or narrow the window." >&2
     return 0
   fi
 
   [[ -n "${PG_PAGE:-}" ]] && q+=(--data-urlencode "page=$PG_PAGE")
   bdi_api -G ${q[@]+"${q[@]}"} "$url"; _paginate_check || exit 1
+  echo "HTTP $RESPONSE_CODE" >&2
   printf '%s\n' "$RESPONSE_BODY"
   local next; next=$(paginate_next "$RESPONSE_BODY")
   if [[ -n "$next" ]]; then

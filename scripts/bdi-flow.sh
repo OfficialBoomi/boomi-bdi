@@ -23,7 +23,7 @@ Subcommands:
   logs <flow-id> <run-id>                         fetch a run's logs
   tasks <flow-id> <run-id>                         list a run's tasks (any flow type)
   steps <flow-id> <run-id>                         list a run's logic steps (logic flows)
-  step-logs <flow-id> <run-id> <step-id> [--iteration <n>]
+  step-logs <flow-id> (<run-id> | --run <run-id>) <step-id> [--iteration <n>]
                                                   fetch a logic step's log URL (presigned, short-lived)
   run-vars <flow-id> <run-id>                      fetch a run's variables (logic flows; values expire soon after a run)
   runs <flow-id> --from <ts> --to <ts> [paging]   list a flow's runs in a window (discover run-ids)
@@ -48,6 +48,9 @@ Subcommands:
   targets <flow-id> --from <ts> --to <ts> [--status <s>]... [--run-group <id>] [--sub-river <id>]
           [--sort-by units|last_run|table_name] [--sort-order desc|asc]
                                                   per-target (table-name) run breakdown for a multi-table flow
+
+The per-run subcommands (status, logs, tasks, steps, step-logs, run-vars) take <run-id>
+positionally or as --run <run-id>, the same flag cancel uses.
 
 Flow ids are the API's river cross_id. Timestamps are yyyy-mm-ddThh:mm:ss (UTC);
 --from and --to are both required. Run statuses: pending/running/succeeded/failed/canceled/skipped
@@ -132,6 +135,26 @@ do_toggle() {
   exit 0
 }
 
+# Parse <flow-id> (<run-id> | --run <run-id>) for the per-run subcommands.
+# args: <usage-line> "$@"; sets flow_id, run_id, and fr_shift (args consumed).
+flow_run_args() {
+  local use="$1"; shift
+  flow_id="${1:-}" run_id=""
+  if [[ "${2:-}" == "--run" ]]; then
+    need_val "$2" "${3:-}"; run_id="$3"; fr_shift=3
+  else
+    run_id="${2:-}"; fr_shift=2
+  fi
+  if [[ -z "$flow_id" || "$flow_id" == -* || -z "$run_id" || "$run_id" == -* ]]; then
+    echo "ERROR: usage: bdi-flow.sh $use" >&2; exit 1
+  fi
+}
+
+# Reject arguments a subcommand doesn't take, rather than ignoring them.
+no_extra_args() {
+  [[ $# -eq 0 ]] || { echo "ERROR: unexpected argument '$1'" >&2; exit 1; }
+}
+
 case "$sub" in
   list)
     q=()
@@ -210,24 +233,27 @@ case "$sub" in
     do_toggle "$1" disable_river "disable"
     ;;
   status)
-    [[ -z "${1:-}" || -z "${2:-}" ]] && { echo "Need <flow-id> <run-id>" >&2; exit 1; }
-    bdi_api "$(bdi_env_url "rivers/$1/runs/$2")"
+    flow_run_args "status <flow-id> (<run-id> | --run <run-id>)" "$@"; shift "$fr_shift"; no_extra_args "$@"
+    bdi_api "$(bdi_env_url "rivers/$flow_id/runs/$run_id")"
     ;;
   logs)
-    [[ -z "${1:-}" || -z "${2:-}" ]] && { echo "Need <flow-id> <run-id>" >&2; exit 1; }
-    bdi_api "$(bdi_env_url "rivers/$1/runs/$2/logs")"
+    flow_run_args "logs <flow-id> (<run-id> | --run <run-id>)" "$@"; shift "$fr_shift"; no_extra_args "$@"
+    bdi_api "$(bdi_env_url "rivers/$flow_id/runs/$run_id/logs")"
     ;;
   tasks)
-    [[ -z "${1:-}" || -z "${2:-}" ]] && { echo "Need <flow-id> <run-id>" >&2; exit 1; }
-    bdi_api "$(bdi_env_url "rivers/$1/runs/$2/tasks")"
+    flow_run_args "tasks <flow-id> (<run-id> | --run <run-id>)" "$@"; shift "$fr_shift"; no_extra_args "$@"
+    bdi_api "$(bdi_env_url "rivers/$flow_id/runs/$run_id/tasks")"
     ;;
   steps)
-    [[ -z "${1:-}" || -z "${2:-}" ]] && { echo "Need <flow-id> <run-id>" >&2; exit 1; }
-    bdi_api "$(bdi_env_url "rivers/$1/runs/$2/logic_steps")"
+    flow_run_args "steps <flow-id> (<run-id> | --run <run-id>)" "$@"; shift "$fr_shift"; no_extra_args "$@"
+    bdi_api "$(bdi_env_url "rivers/$flow_id/runs/$run_id/logic_steps")"
     ;;
   step-logs)
-    [[ -z "${1:-}" || -z "${2:-}" || -z "${3:-}" ]] && { echo "Need <flow-id> <run-id> <step-id> [--iteration <n>]" >&2; exit 1; }
-    flow_id="$1"; run_id="$2"; step_id="$3"; shift 3
+    use="step-logs <flow-id> (<run-id> | --run <run-id>) <step-id> [--iteration <n>]"
+    flow_run_args "$use" "$@"; shift "$fr_shift"
+    step_id="${1:-}"
+    [[ -z "$step_id" || "$step_id" == -* ]] && { echo "ERROR: usage: bdi-flow.sh $use" >&2; exit 1; }
+    shift
     iteration=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -243,8 +269,8 @@ case "$sub" in
     fi
     ;;
   run-vars)
-    [[ -z "${1:-}" || -z "${2:-}" ]] && { echo "Need <flow-id> <run-id>" >&2; exit 1; }
-    bdi_api "$(bdi_env_url "rivers/$1/runs/$2/variables")"
+    flow_run_args "run-vars <flow-id> (<run-id> | --run <run-id>)" "$@"; shift "$fr_shift"; no_extra_args "$@"
+    bdi_api "$(bdi_env_url "rivers/$flow_id/runs/$run_id/variables")"
     ;;
   runs)
     [[ -z "${1:-}" ]] && { echo "Need <flow-id> --from <ts> --to <ts>" >&2; exit 1; }
@@ -445,4 +471,5 @@ if (( RESPONSE_CODE < 200 || RESPONSE_CODE >= 300 )); then
   echo "$RESPONSE_BODY" >&2
   exit 1
 fi
+echo "HTTP $RESPONSE_CODE" >&2
 echo "$RESPONSE_BODY"

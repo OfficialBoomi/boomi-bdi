@@ -100,6 +100,8 @@ Other targets (e.g. Redshift) carry their own set. For a target other than Snowf
 
 `merge_method` sits in two places — on the target block and in each table's `additional_target_settings` — and they read back differently. Omit it on the target block and the server fills the value in; omit it per-table and it is stored as `null`. Set both, so the stored body names the method each table loads with.
 
+Exception: a `knowledge_hub` target carries no `merge_method` in either place.
+
 ## Incremental extraction
 
 For a database source, discover a table's cursor candidates with `bdi-connection.sh tables <connection-id>`: each table lists its cursor-eligible columns in `increment_columns[]` (name, type, `incremental_type`).
@@ -132,6 +134,8 @@ Each target requires specific fields at the top level of the target block. The v
 | `redshift`, `databricks`, `azure_synapse_analytics`, `azure_sql`, `postgres_rds` | `schema_name` |
 | `athena` | `schema_name` + `bucket_name` |
 | `onelake` | `workspace_name` + `lakehouse_name` |
+
+A `knowledge_hub` target loads a Boomi Knowledge Hub knowledge base. Its target block is owned by the boomi-knowledgehub skill (`references/knowledge_hub_target.md`); author the target from there and the rest of the body from this file. If boomi-knowledgehub isn't available, say so and stop authoring the flow; don't guess the block.
 
 ## File-zone (S3) targets
 
