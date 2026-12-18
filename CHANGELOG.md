@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.16
+
+- Various refinements from BDI SME input
+
+
+## 0.2.15
+
+- `step-logs` prints the step log content and `dataframe download` saves the parquet files locally; neither prints a presigned URL
+
+
+## 0.2.14
+
+- Document Jira Issue report (`predefined_report`) source bodies in `source_to_target_authoring.md`
+
+
+## 0.2.13
+
+- Document S3 source settings (`bucket`, `file_path`, `file_pattern`) in `source_to_target_authoring.md`
+
+
 ## 0.2.12
 
 - Scripts print `HTTP <code>` to stderr on success, not only on failure

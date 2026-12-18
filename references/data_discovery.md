@@ -31,7 +31,7 @@ The connections a specific environment holds (§2, §3) are different from the c
 
 `bdi-connection.sh list` returns the environment's connections. Each item carries the connection title in `connection_name`, a human-readable type in `connection_type`, and a stable machine slug in `connection_type_id`. Group by the slug (`connection_type_id`) rather than the display type — its casing and spacing vary between otherwise-identical types — and talk in connection titles (`connection_name`), never the raw ids. There is no server-side type filter — for "show me just our Postgres connections," enumerate with `bdi-connection.sh list --all` and filter the results client-side by slug. Enumerate the same way whenever you're resolving a named connection: an environment can hold hundreds, a bare `list` returns only the first page, and a first-page miss looks exactly like "that connection doesn't exist."
 
-If the environment has no connections, say so plainly and offer the two ways to add one: create it through this skill for a non-OAuth source (see SKILL.md "Creating assets"), or set up an OAuth/browser-consent source in the BDI console first, then reference it here. Don't dead-end the user.
+If the environment has no connections, say so plainly and offer the ways to add one: hand the user a link to fill in credentials (`bdi-connection.sh link`), set it up in the BDI console first, then reference it here, or — not recommended, since the credentials pass through the conversation — create it through this skill for a non-OAuth source. SKILL.md "Connections: resolve with the user" ranks the options. Don't dead-end the user.
 
 ## 3. Drill into one connection
 
@@ -85,4 +85,4 @@ Discovery feeds building. Once the user has settled on a source connection, a ta
 - Everything here is read-only — no mutations, no approvals needed.
 - Resolve a connection *with the user*; never silently pick one for them.
 - The connection catalog is account-scoped — enumerate it live, don't assume a fixed set of types.
-- Where discovery hits a wall the scripts don't cross (OAuth connection setup, a non-database connection's structure), name the limit plainly and route them to the BDI console — never dead-end the user.
+- Where discovery hits a wall the scripts don't cross (OAuth connection setup that a `link` does not complete, a non-database connection's structure), name the limit plainly and route them to the BDI console — never dead-end the user.

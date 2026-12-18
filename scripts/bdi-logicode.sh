@@ -30,48 +30,6 @@ sub="$1"; shift
 load_env
 require_env BDI_API_URL BDI_API_TOKEN BDI_ACCOUNT_ID BDI_ENVIRONMENT_ID
 
-# Extract a top-level JSON string field (grep+sed, matching bdi-common's paginate_* style).
-json_str() {
-  printf '%s' "$1" \
-    | grep -oE "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" \
-    | head -1 \
-    | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/' || true
-}
-
-# Follow a presigned URL with no auth (it is pre-signed) and print the fetched body.
-# args: <presigned-url>
-fetch_presigned() {
-  local tmp code rc
-  xtrace_off   # guards the curl config built below: a presigned URL is a credential
-  tmp=$(mktemp "$_BDI_TMPDIR/presigned.XXXXXX")
-  set +e
-  code=$(curl_cfg url "$1" | curl -s --max-time 60 -K - -o "$tmp" -w "%{http_code}")
-  rc=$?
-  set -e
-  local body; body=$(cat "$tmp"); rm -f "$tmp"
-  xtrace_on
-  if (( rc != 0 )) || [[ "$code" != 2?? ]]; then
-    echo "ERROR: fetching presigned URL failed (curl exit $rc, HTTP $code)." >&2
-    echo "$body" >&2
-    exit 1
-  fi
-  printf '%s\n' "$body"
-}
-
-# GET a {url,...} envelope from the API, then follow url and print the content.
-# args: <api-url>
-print_presigned_content() {
-  bdi_api "$1"
-  if (( RESPONSE_CODE < 200 || RESPONSE_CODE >= 300 )); then
-    echo "ERROR: HTTP $RESPONSE_CODE" >&2; echo "$RESPONSE_BODY" >&2; exit 1
-  fi
-  xtrace_off   # guards the presigned URL from extraction through the fetch
-  local url; url=$(json_str "$RESPONSE_BODY" url)
-  [[ -n "$url" ]] || { echo "ERROR: no presigned url in response (body withheld: it may carry a presigned URL)." >&2; exit 1; }
-  fetch_presigned "$url"
-  xtrace_on
-}
-
 case "$sub" in
   upload)
     [[ -n "${1:-}" ]] || { echo "Need <file> [--name <n>]" >&2; exit 1; }
@@ -112,15 +70,15 @@ case "$sub" in
     ;;
   read)
     [[ -n "${1:-}" ]] || { echo "Need <file_id>" >&2; exit 1; }
-    print_presigned_content "$(bdi_env_url "logicode_file/$1")"
+    print_presigned_content url "$(bdi_env_url "logicode_file/$1")"
     exit 0
     ;;
   template)
-    print_presigned_content "$(bdi_root_url "logicode_file/template")"
+    print_presigned_content url "$(bdi_root_url "logicode_file/template")"
     exit 0
     ;;
   requirements)
-    print_presigned_content "$(bdi_root_url "logicode_file/requirements")"
+    print_presigned_content url "$(bdi_root_url "logicode_file/requirements")"
     exit 0
     ;;
   *) usage >&2; exit 1 ;;

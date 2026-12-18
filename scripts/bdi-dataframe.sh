@@ -13,7 +13,9 @@ Dataframe operations (environment-scoped; keyed by dataframe name):
   add --body <file.json>             create a dataframe ({"name":"...", optional connection_settings})
   update <name> --body <file.json>   update a dataframe's connection_settings (full-body PUT)
   clear <name>                       clear a dataframe's values (async; waits for the operation)
-  download <name>                    download a dataframe (async; waits for the operation, whose result carries the data/URL)
+  download <name> [--out <dir>]      download a dataframe's parquet file(s) into <dir> (default
+                                     active-development/dataframes/<name>); prints one path per line.
+                                     Removes <dir>'s NNN-*.parquet files from an earlier download first
 
 [paging] = --all | --page N | --items N | --max-pages N. The first page is returned by default and a
 stderr NOTE fires when more pages exist. --all follows every page and emits a JSON array of page
@@ -21,8 +23,10 @@ envelopes (capped by --max-pages, default 100). --page N fetches one page; --ite
 size. --all and --page are mutually exclusive.
 
 clear/download are asynchronous: the call returns 202 with an operation that this script polls to a
-terminal state, exiting non-zero on error. Deleting dataframes isn't supported here; have the user
-delete them in the BDI console. Reads BDI_* from .env. Emits the API's raw response on stdout.
+terminal state, exiting non-zero on error. clear emits the settled operation on stdout; download
+fetches each parquet file in-process and prints the saved paths instead.
+Deleting dataframes isn't supported here; have the user delete them in the BDI console. Reads BDI_*
+from .env. The other subcommands emit the API's raw response on stdout.
 EOF
 }
 [[ -z "${1:-}" ]] && { usage; exit 0; }
@@ -38,6 +42,7 @@ DF_TIMEOUT=300
 DF_INTERVAL=5
 
 # Fire an async dataframe op (202 + operation), then poll the operation to a terminal state.
+# Leaves the settled operation in RESPONSE_BODY. WITHHOLD=1 keeps post-poll bodies off stderr.
 # args: <verb> <bdi_api args...>
 do_async_df() {
   local verb="$1"; shift
@@ -46,24 +51,21 @@ do_async_df() {
     echo "ERROR: HTTP $RESPONSE_CODE" >&2; echo "$RESPONSE_BODY" >&2; exit 1
   fi
   local op_id
-  op_id=$(printf '%s' "$RESPONSE_BODY" \
-    | grep -oE '"operation_id"[[:space:]]*:[[:space:]]*"[^"]+"' \
-    | head -1 | sed -E 's/.*"([^"]+)"$/\1/') || true
+  op_id=$(json_str "$RESPONSE_BODY" operation_id)
   [[ -n "$op_id" ]] || { echo "ERROR: no operation_id in the $verb response; cannot confirm completion." >&2; echo "$RESPONSE_BODY" >&2; exit 1; }
   echo "$verb acknowledged (HTTP $RESPONSE_CODE); polling operation '$op_id' until it settles (up to ${DF_TIMEOUT}s)..." >&2
-  local rc=0
+  local rc=0 body_note
   poll_operation "$op_id" "$DF_TIMEOUT" "$DF_INTERVAL" || rc=$?
-  if (( rc == 2 )); then echo "ERROR: could not read operation status while polling." >&2; echo "$RESPONSE_BODY" >&2; exit 1; fi
-  if (( rc == 1 )); then echo "ERROR: $verb operation did not settle within ${DF_TIMEOUT}s." >&2; echo "$RESPONSE_BODY" >&2; exit 1; fi
+  body_note="$RESPONSE_BODY"
+  [[ "${WITHHOLD:-0}" == 1 ]] && body_note="(operation body withheld: it may carry presigned URLs)"
+  if (( rc == 2 )); then echo "ERROR: could not read operation status while polling." >&2; echo "$body_note" >&2; exit 1; fi
+  if (( rc == 1 )); then echo "ERROR: $verb operation did not settle within ${DF_TIMEOUT}s." >&2; echo "$body_note" >&2; exit 1; fi
   local status
-  status=$(printf '%s' "$RESPONSE_BODY" \
-    | grep -oE '"status"[[:space:]]*:[[:space:]]*"[^"]+"' \
-    | head -1 | sed -E 's/.*"([^"]+)"$/\1/') || true
+  status=$(json_str "$RESPONSE_BODY" status)
   if [[ "$status" == "E" ]]; then
-    echo "ERROR: $verb operation failed (status E)." >&2; echo "$RESPONSE_BODY" >&2; exit 1
+    echo "ERROR: $verb operation failed (status E)." >&2; echo "$body_note" >&2; exit 1
   fi
   echo "$verb operation settled (status ${status:-unknown})." >&2
-  echo "$RESPONSE_BODY"; exit 0
 }
 
 case "$sub" in
@@ -96,10 +98,37 @@ case "$sub" in
   clear)
     [[ -n "${1:-}" ]] || { echo "Need <name>" >&2; exit 1; }
     do_async_df "clear" -X POST -d '{}' "$(bdi_env_url "dataframes/$1/clear")"
+    echo "$RESPONSE_BODY"; exit 0
     ;;
   download)
-    [[ -n "${1:-}" ]] || { echo "Need <name>" >&2; exit 1; }
-    do_async_df "download" "$(bdi_env_url "dataframes/$1/download")"
+    [[ -n "${1:-}" && "$1" != -* && "$1" != */* ]] || { echo "Need <name> [--out <dir>] (name must not contain '/')" >&2; exit 1; }
+    name="$1"; shift
+    out="active-development/dataframes/$name"
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --out) need_val "$1" "${2:-}"; out="$2"; shift 2 ;;
+        *) echo "ERROR: unexpected argument '$1'" >&2; exit 1 ;;
+      esac
+    done
+    xtrace_off   # guards the settled operation body and the presigned URLs in its result, through the fetches
+    WITHHOLD=1 do_async_df "download" "$(bdi_env_url "dataframes/$name/download")"
+    urls=$(printf '%s' "$RESPONSE_BODY" \
+      | grep -oE '"result"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
+      | grep -oE '"https://[^"]+"' | sed -e 's/^"//' -e 's/"$//' | json_unescape) || true
+    [[ -n "$urls" ]] || { echo "ERROR: no file URLs in the download result (body withheld: it may carry presigned URLs)." >&2; exit 1; }
+    set -f; IFS=$'\n'; url_list=($urls); unset IFS; set +f
+    mkdir -p -- "$out"
+    rm -f -- "$out"/[0-9][0-9][0-9]-*.parquet
+    i=0
+    for u in "${url_list[@]}"; do
+      i=$(( i + 1 ))
+      f="$out/$(printf '%03d' "$i")-$(basename "${u%%\?*}")"
+      fetch_presigned "$u" "$f"
+      printf '%s\n' "$f"
+    done
+    xtrace_on
+    echo "downloaded $i file(s) to $out" >&2
+    exit 0
     ;;
   *) usage >&2; exit 1 ;;
 esac

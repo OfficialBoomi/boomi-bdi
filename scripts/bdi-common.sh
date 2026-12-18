@@ -328,10 +328,7 @@ poll_operation() {
     if bdi_api "$(bdi_env_url "operations/$op_id")"; then
       fails=0
       last_body="$RESPONSE_BODY" last_code="$RESPONSE_CODE"
-      status=$(printf '%s' "$RESPONSE_BODY" \
-        | grep -oE '"status"[[:space:]]*:[[:space:]]*"[^"]+"' \
-        | head -1 \
-        | sed -E 's/.*"([^"]+)"$/\1/') || true
+      status=$(json_str "$RESPONSE_BODY" status)
       case "$status" in E|D) return 0 ;; esac  # E=error, D=done — both terminal
     else
       # a failed call empties both; keep the last real pair for the caller
@@ -344,4 +341,60 @@ poll_operation() {
     sleep "$interval"
     (( elapsed += interval ))
   done
+}
+
+# Undo the JSON escapes a URL can carry (\/ and \u0026).
+json_unescape() {
+  sed -e 's#\\/#/#g' -e 's/\\u0026/\&/g'
+}
+
+# Extract a top-level JSON string field.
+json_str() {
+  printf '%s' "$1" \
+    | grep -oE "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" \
+    | head -1 \
+    | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/' \
+    | json_unescape || true
+}
+
+# Follow a presigned URL with no auth (it is pre-signed). Prints the body, or writes it to <out-file>.
+# Error bodies withheld.
+# args: <presigned-url> [<out-file>]
+fetch_presigned() {
+  local tmp code rc max=60
+  [[ -n "${2:-}" ]] && max=600
+  xtrace_off   # guards the curl config built below: a presigned URL is a credential
+  tmp=$(mktemp "$_BDI_TMPDIR/presigned.XXXXXX")
+  set +e
+  code=$(curl_cfg url "$1" | curl -s --max-time "$max" -K - -o "$tmp" -w "%{http_code}")
+  rc=$?
+  set -e
+  xtrace_on
+  if (( rc != 0 )) || [[ "$code" != 2?? ]]; then
+    rm -f "$tmp"
+    echo "ERROR: fetching presigned URL failed (curl exit $rc, HTTP $code; body withheld)." >&2
+    exit 1
+  fi
+  if [[ -n "${2:-}" ]]; then
+    mv "$tmp" "$2"
+  else
+    cat "$tmp"
+    [[ -s "$tmp" && -n "$(tail -c1 "$tmp")" ]] && echo
+    rm -f "$tmp"
+  fi
+}
+
+# Call the API for a JSON envelope holding a presigned URL in <field>, follow it, and print the content.
+# args: <field> <bdi_api args...>
+print_presigned_content() {
+  local field="$1"; shift
+  bdi_api "$@"
+  if (( RESPONSE_CODE < 200 || RESPONSE_CODE >= 300 )); then
+    echo "ERROR: HTTP $RESPONSE_CODE" >&2; echo "$RESPONSE_BODY" >&2; exit 1
+  fi
+  xtrace_off   # guards the presigned URL from extraction through the fetch
+  local url; url=$(json_str "$RESPONSE_BODY" "$field")
+  [[ -n "$url" ]] || { echo "ERROR: no $field in response (body withheld: it may carry a presigned URL)." >&2; exit 1; }
+  fetch_presigned "$url"
+  xtrace_on
 }

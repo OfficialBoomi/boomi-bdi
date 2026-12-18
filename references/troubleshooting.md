@@ -34,7 +34,7 @@ If there are no failed runs in the window, don't assume — tell the user the mo
 
 - **Run logs** — `bdi-flow.sh logs <flow-id> <run-id>`. CSV, header `timestamp,level,msg`, newest-first (not JSON). Focus on the ERROR-level lines. If the logs come back empty, don't dead-end: reason from the flow config, the run history, and `error_description` (below), and point the user to the run's page in the BDI console for anything the API didn't retain.
 - **Failure reason** — `bdi-flow.sh status <flow-id> <run-id>` carries `error_description`, the target-side reason a run that was accepted then failed (acceptance is not success). Read it alongside the logs.
-- **Logic flows** — `bdi-flow.sh steps <flow-id> <run-id>` gives per-step records; identify the *first* step that failed (its name and error), then `bdi-flow.sh step-logs <flow-id> <run-id> <step-id>`, which returns a short-lived URL to that step's log. If every step completed but the run failed, it's an outer/envelope failure — note that. An empty step list means it isn't a logic flow.
+- **Logic flows** — `bdi-flow.sh steps <flow-id> <run-id>` gives per-step records; identify the *first* step that failed (its name and error), then `bdi-flow.sh step-logs <flow-id> <run-id> <step-id>`, which prints that step's log. If every step completed but the run failed, it's an outer/envelope failure — note that. An empty step list means it isn't a logic flow.
 - **Flow config** — `bdi-flow.sh get <flow-id>` for the source/target/schedule context the error has to be read against.
 
 ## 4. Diagnose from the evidence
@@ -68,6 +68,8 @@ Present the verdict as: **root cause**, the **evidence** (quote the log line or 
 ### A `succeeded` run that loaded nothing
 
 `succeeded` doesn't prove data moved. A `source_to_target` run can finish `succeeded` with `units: 0` / `total_rows: 0` and the log `Done With Warning: All tables are currently running…` — success reported, nothing loaded. Extraction is tracked per `(connection, schema, table)`, not per flow: if that table is already marked loading (a sibling flow, an overlapping run, or a prior run whose tracking never cleared), the run finds nothing to extract and returns an empty success — table-scoped (a different table on the same connection loads fine) and repeatable until the table clears. So when a flow "succeeds" but the target isn't updating, check `units`/`total_rows` and the logs for that warning, then look for another loader on the same `(connection, schema, table)`; if none, the tracking is stuck — clear it in the console or wait for it to release before rerunning.
+
+A Jira Issue report source whose per-table block isn't in the documented shape returns the same empty success with the same warning, with no other loader involved — compare it against Jira Issue report sources in `source_to_target_authoring.md`.
 
 A source API that throttles or rate-limits mid-extract is another cause of a `succeeded` run that loaded only part of the data — one more reason to confirm row counts rather than trust run status alone.
 

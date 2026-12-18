@@ -24,7 +24,7 @@ Subcommands:
   tasks <flow-id> <run-id>                         list a run's tasks (any flow type)
   steps <flow-id> <run-id>                         list a run's logic steps (logic flows)
   step-logs <flow-id> (<run-id> | --run <run-id>) <step-id> [--iteration <n>]
-                                                  fetch a logic step's log URL (presigned, short-lived)
+                                                  print a logic step's log content (logicode steps)
   run-vars <flow-id> <run-id>                      fetch a run's variables (logic flows; values expire soon after a run)
   runs <flow-id> --from <ts> --to <ts> [paging]   list a flow's runs in a window (discover run-ids)
   operation <op-id>                               poll an async operation until it settles
@@ -263,10 +263,11 @@ case "$sub" in
     done
     url="$(bdi_env_url "rivers/$flow_id/runs/$run_id/logic_steps/$step_id/logs")"
     if [[ -n "$iteration" ]]; then
-      bdi_api -G --data-urlencode "iteration_number=$iteration" "$url"
+      print_presigned_content logs_url -G --data-urlencode "iteration_number=$iteration" "$url"
     else
-      bdi_api "$url"
+      print_presigned_content logs_url "$url"
     fi
+    exit 0
     ;;
   run-vars)
     flow_run_args "run-vars <flow-id> (<run-id> | --run <run-id>)" "$@"; shift "$fr_shift"; no_extra_args "$@"

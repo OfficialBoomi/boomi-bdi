@@ -1,6 +1,30 @@
 # Source-to-target (ELT) flow authoring
 
-Body fields for a `source_to_target` (`river_type`) data flow — the source→warehouse/lake ELT pattern. This reference carries the field grammar to author a body from scratch; you do not need an existing flow to copy. Assemble the JSON and create it with `bdi-flow.sh create --body <file.json>`. The body requires a top-level `metadata` object (e.g. `description`) — omitting it fails with HTTP 422 (`missing body.metadata`); its `river_status` is ignored here, since a new source-to-target flow is forced `disabled` at create (see Create-time behavior). Keep first creations bare-bones and confirm the result in the BDI console before building on them.
+Body fields for a `source_to_target` (`river_type`) data flow — the source→warehouse/lake ELT pattern. This reference carries the field grammar to author a body from scratch; you do not need an existing flow to copy.
+
+**Start from a real example where one exists.** The public examples repo holds working request bodies keyed `{custom_report|predefined}/{source}/{report}/{target}/{post,get}.json`. Fetch one by substituting a key into a complete raw URL — this one resolves, and is the pattern to copy:
+
+```
+https://raw.githubusercontent.com/RiveryIO/data-integration-sources-examples/main/data_integration_sources_examples/examples/custom_report/s3/csv/snowflake/post.json
+```
+
+`raw.githubusercontent.com` serves **files only**: truncating that URL to any directory level returns 404, so never try to list a directory from it. To discover which `{source}/{report}/{target}` triples exist, use the Git Trees API — one unauthenticated call, complete and untruncated:
+
+```
+https://api.github.com/repos/RiveryIO/data-integration-sources-examples/git/trees/main?recursive=1
+```
+
+Target directory names are not always the target `api_name`: `bq` and `bigquery` both appear, as do `postgres` and `postgres_rds`, though only `bigquery` and `postgres_rds` are real `api_name`s. Search the tree listing for the source rather than assuming the path.
+
+Find the nearest `{source}/{report}/{target}` triple and adapt it — that is faster and more reliable than assembling from this grammar, and it is the only place connector-specific `additional_settings` keys are written down. This file explains what the fields mean and where the traps are; the repo is authoritative on shape, and where the two disagree the repo wins. Like every source this skill points to, the repo is best-effort accurate and can have flaws: when a created flow reads back differently from what you sent, believe what the platform stored.
+
+Assemble the JSON and create it with `bdi-flow.sh create --body <file.json>`. The body requires a top-level `metadata` object (e.g. `description`) — omitting it fails with HTTP 422 (`missing body.metadata`); its `river_status` is ignored here, since a new source-to-target flow is forced `disabled` at create (see Create-time behavior).
+
+It also requires a top-level **`settings`** object, on the same footing — omitting it fails with HTTP 422 (`missing body.settings`). `settings` carries `run_timeout_seconds` (nullable) and a `notification` block; copy the block from any example verbatim rather than sending a bare `{}`.
+
+**Column mapping is optional.** `target.single_table_settings.mapping` and `target.additional_settings.source_mapping` can both be left as empty arrays, and the loader maps the columns itself. The examples populate them with explicit column lists, which makes them look mandatory; they are not. Author them only when you need to pin types, or to flag a merge key with `is_key` (see Match/merge keys, where an empty `modified_columns` behaves differently from a populated-but-keyless one).
+
+Keep first creations bare-bones and confirm the result in the BDI console before building on them.
 
 ## Contents
 
@@ -9,6 +33,7 @@ Body fields for a `source_to_target` (`river_type`) data flow — the source→w
 - Source schema discovery
 - Connector discriminator
 - Source run type
+- S3 sources
 - Load-mode fields
 - `extract_method` (extraction)
 - `merge_method` (load strategy)
@@ -21,6 +46,7 @@ Body fields for a `source_to_target` (`river_type`) data flow — the source→w
 - PostgreSQL RDS load mechanism
 - Create-time behavior
 - Recipe (Blueprint) REST sources
+- Jira Issue report sources
 - Before you create or activate
 - Worked examples
 
@@ -63,13 +89,93 @@ The source and target connector types are set by a discriminator `name` — `pro
 
 To resolve the discriminator for a specific connection, match its `connection_type` (the machine slug from `bdi-connection.sh get`, or `connection_type_id` from `list`) against the `connection_type` of a `source-types` entry whose `segment` includes `source`, and take that entry's `api_name`. The slug is frequently not the `api_name` — `snowflake_src` resolves to `snowflake` — and one slug can carry both a source and a target entry (a `postgres` connection resolves to the source entry's `postgresql`, not the target-only `postgres_rds`), which the `source` segment filter disambiguates. A slug whose only entries lack the `source` segment is target-only and has no source discriminator.
 
-The source name for PostgreSQL is `postgresql`, spelled out — distinct from the target-side `postgres_rds`. The two run types accept different, barely-overlapping source-name sets, so resolve the name for the run type you are authoring (see Source run type); a name from the wrong set is rejected with HTTP 422 listing the supported one. An entry with a null `api_name` (Treasure Data, Firebolt) has no discriminator and cannot be named in a flow body.
+The source name for PostgreSQL is `postgresql`, spelled out — distinct from the target-side `postgres_rds`. The run types accept different, barely-overlapping source-name sets, so resolve the name for the run type you are authoring (see Source run type); a name from the wrong set is rejected with HTTP 422 listing the supported one. An entry with a null `api_name` (Treasure Data, Firebolt) has no discriminator and cannot be named in a flow body.
 
 ## Source run type
 
-A native database source uses `source.run_type: multi_tables` (the common case). Custom-report SaaS and file sources (Shopify, S3, GCS, email, FTP/SFTP and many more) use `run_type: regular` — any unrecognized value collapses to `regular` — and in that mode `source.additional_settings` must omit `cdc_override`, `connection_id`, `datasource_id`, and `run_type`; any of them there is rejected with HTTP 422 (`Fields: '…' should not be in additional_settings for run_type='regular'`, naming the offending keys present). Keep it `{}`. A `regular` source loads into a single output table named by `target.table_name` on the target block and has no per-table `schemas[]` selection — where a `multi_tables` source enumerates its tables under `schemas[]`, a `regular` source names its one table on the target.
+### Choosing the run type — native first, custom report last
 
-The top-level `run_type` propagates to the per-table discriminator `run_type_and_datasource`, whose valid tags are `multi_tables` and `predefined_report`: a native table block is tagged `multi_tables`, a custom-report table block `predefined_report`.
+Do not start from the run type you find an example for. Work down this order and take the first that applies; a source modelled natively gives per-table selection, incremental cursors and CDC that a custom report cannot:
+
+1. **Native (`multi_tables`)** — the source's `api_name` appears in the spec's per-table `source_type` discriminator mapping (`components.schemas` → the `*TableAdditionalSourceSettings` union): `mysql postgresql oracle mongodb mssql mariadb vertica elasticsearch bigquery snowflake redshift salesforce hubspot coupa datahub blueprint boomi_for_sap netsuite_analytics successfactors native_connector`.
+2. **`predefined_report`** — the source's `bdi-connection.sh source-types` entry has `data_source_type_settings.support_predefined_reports: true`.
+3. **`regular`** (custom report) — only when neither of the above holds.
+
+Two fields that look like they answer this and do not:
+
+- **`SourceTypeEnum` is not the test.** It carries eight members with no per-table schema — `s3 shopify shopify_graphql facebook_ads tiktok google_sheets greenhouse sapconcur` — so a source can sit in that enum and still have no `multi_tables` shape. `s3` is the worked case: it is in `SourceTypeEnum`, and it is custom-report-only. Test against the discriminator mapping instead.
+- **`support_custom_table` and `is_native` mean something else.** `support_custom_table` is `false` for `s3`, which is custom-report-only; `is_native` is `false` for `mysql`, which is native. Neither tracks the run type — ignore both for this decision.
+
+Worked results: `mysql`/`postgresql`/`hubspot`/`salesforce` → native. `jira`/`shopify`/`stripe` → `predefined_report`. `s3`/`zendesk` → `regular`.
+
+**The examples repo's `predefined/` directory is not authoritative for run type.** `predefined/s3/all_predefined_reports/snowflake/post.json` contains `"run_type": "regular"`. Read the `run_type` in the body, never infer it from the path.
+
+### The three shapes
+
+`source.run_type` selects one of three river shapes, and they differ in more than a label:
+
+| `run_type` | Shape | Table selection |
+|---|---|---|
+| `multi_tables` | A native database source — the common case. | Tables enumerated and selected under `schemas[]`, each block tagged `multi_tables`. |
+| `regular` | A **custom-report** river: exactly **one** report from a SaaS or file source (Jira, Shopify, Facebook Ads, S3, GCS, email, FTP/SFTP and many more). | None. `schemas` is `[]`; the single output table is named by `target.table_name`. |
+| `predefined_report` | A **predefined** river: **all** of a source's predefined reports in one flow. | One block per report under `schemas[]`, each tagged `predefined_report`. |
+
+A source can offer both the `regular` and `predefined_report` shapes — Jira, Facebook Ads and Intercom all do — so pick the one matching what the user asked for: one named report, or everything the connector predefines.
+
+### Run-type field rules
+
+Any unrecognized `run_type` value collapses to `regular`. `predefined_report` is stored as sent rather than collapsing, and its report tables sit under `schemas[]` like a `multi_tables` source, not on the target (see Jira Issue report sources for the Issue table's required block). An S3 source is `regular` and stores its file settings in `source.additional_settings`, with no `report` key (see S3 sources).
+
+### `additional_settings` on a `regular` source
+
+`source.additional_settings` is **not** empty for a `regular` source. It is where the **report selection** and the source's own extraction options live — without it the body names no report and cannot run. What it must omit is `cdc_override`, `connection_id`, `datasource_id`, and `run_type`; any of those is rejected with HTTP 422 (`Fields: '…' should not be in additional_settings for run_type='regular'`, naming the offending keys present). That prohibition covers those four keys only — it is not a rule that the object stays `{}`.
+
+The Jira `project` report:
+
+```json
+"additional_settings": {
+  "connection_type": "jira",
+  "report": "project",
+  "extract_method": "all",
+  "time_period": "",
+  "start_date": null,
+  "end_date": null,
+  "utc_offset": 0,
+  "interval_time": "dont_split",
+  "keep_raw_customfields": false,
+  "use_strict_datatypes": false,
+  "is_fields_description_content_string": false,
+  "required_mapping_flag": false
+}
+```
+
+`report` (the report's lowercase machine name) and `extract_method` are the load-bearing pair. Everything else is connector-specific — `keep_raw_customfields` is a Jira concept, `data_level` and `report_columns` are Facebook Ads ones — so **take the block from that connector's own example rather than assuming this set transfers**. The console's label for a report is not its machine name; `https://github.com/RiveryIO/data-integration-sources-examples` under `custom_report/{source}/{report}/` is what gives you the value.
+
+The per-table discriminator `run_type_and_datasource` carries the tags `multi_tables` and `predefined_report` — the two run types that populate `schemas[]`. A `regular` river has no table blocks, so it never carries this discriminator at all.
+
+## S3 sources
+
+An S3 source (`source.name: s3`, `run_type: regular`) carries its settings in `source.additional_settings`. `file_path` is the folder and `file_pattern` the file within it:
+
+```json
+"source": {
+  "name": "s3",
+  "connection_id": "<aws-connection-id>",
+  "run_type": "regular",
+  "additional_settings": {
+    "bucket": "my-bucket",
+    "file_path": "incoming/",
+    "file_pattern": "orders.csv",
+    "file_type": "csv",
+    "extract_method": "all",
+    "copied_files": "remain_original"
+  }
+}
+```
+
+On the source, use `bucket`/`file_path`, not `bucket_name`/`file_path_prefix` (`bucket_name` is the S3 target's key; see File-zone (S3) targets); the wrong keys are accepted and activate, then fail at run with `expected string or bytes-like object`.
+
+`extract_method` here is the source-level field (see `extract_method` (extraction)). An S3 source has no per-table entry, so this is the field to set.
 
 ## Load-mode fields
 
@@ -83,9 +189,9 @@ An insert-only (append) load paired with incremental extraction never updates ex
 
 ## `extract_method` (extraction)
 
-Enum: `all`, `incremental`, `log`, `change_tracking`, `system_versioning`. Any other value is rejected with HTTP 422 (it is not silently demoted). `log` selects log-based CDC — see `cdc.md`.
+Enum for a `multi_tables` table: `all`, `incremental`, `log`, `change_tracking`, `system_versioning`. Any other value there is rejected with HTTP 422 (it is not silently demoted). `log` selects log-based CDC — see `cdc.md`. Exception: a Jira Issue report table takes `increment` (see Jira Issue report sources).
 
-`extract_method` appears in two places in the flow body: per table in `tables[].details` (alongside the cursor containers below), and at source level in `properties.source.additional_settings`. The two are stored independently — writing one does not change the other — and the source-level field can read back as `increment` rather than `incremental` after a write. Set and read the per-table field. A source-level value left unset defaults to `all`, regardless of how the tables extract. Exception: for `extract_method: log`, the source-level and per-table values must both be `log` at create — a per-table `log` with the source-level field unset is rejected with HTTP 422 (see `cdc.md`).
+`extract_method` appears in two places in the flow body: per table in `tables[].details` (alongside the cursor containers below), and at source level in `properties.source.additional_settings`. The two are stored independently — writing one does not change the other — and the source-level field can read back as `increment` rather than `incremental` after a write. `increment` also appears as a **sent** per-table value in the examples repo (`predefined/jira/all_predefined_reports/`), so for a predefined-report table prefer the spelling the connector's own example uses. Set and read the per-table field. A source-level value left unset defaults to `all`, regardless of how the tables extract. Exception: for `extract_method: log`, the source-level and per-table values must both be `log` at create — a per-table `log` with the source-level field unset is rejected with HTTP 422 (see `cdc.md`).
 
 Switching a table to `extract_method: all` requires clearing its `incremental_field` in the same body — leaving both is rejected with HTTP 422 (`Incremental field cannot be set if extract method is 'all'`).
 
@@ -174,14 +280,69 @@ An edit to an `active` flow leaves it active and immediately runnable — no re-
 
 A Blueprint REST source is authored as a **console recipe**, not through the river body. The river references the recipe by a `recipe_id` that the BDI console mints (`source_type: blueprint`); the recipe's own configuration — pagination, authentication, and break/stop conditions — lives in the console and is not reachable from the river API. So this source kind can't be authored end-to-end from JSON here: have the user build the recipe in the console and supply its `recipe_id`, then reference it in the flow body and operate the flow from here.
 
+## Jira Issue report sources
+
+A Jira Issue report is a predefined-report source: `source.run_type: predefined_report`, with one table under a schema named `no_schema`. `bdi-connection.sh tables` returns no items for a Jira connection, so take the project keys from the user. The source and schema blocks:
+
+```json
+"source": {
+  "name": "jira",
+  "connection_id": "<jira-connection-id>",
+  "run_type": "predefined_report",
+  "additional_settings": {
+    "connection_type": "jira",
+    "quote": "\"",
+    "fz_partition": "d",
+    "fz_batched": true,
+    "delimiter": ",",
+    "source_format": "NEWLINE_DELIMITED_JSON",
+    "extract_method": "all",
+    "report": "issue"
+  }
+},
+"schemas": [{
+  "name": "no_schema",
+  "tables": [{
+    "run_type_and_datasource": "predefined_report",
+    "details": {
+      "is_selected": true,
+      "target_table": "jira_issue",
+      "table_name": "predefined_issue",
+      "report": "issue",
+      "datasource_id": "jira",
+      "projects": [{"id": "PROJ", "name": "PROJ"}],
+      "excluded_projects": [],
+      "extract_method": "increment",
+      "interval_by": "fields_updated",
+      "interval_type": "datetime",
+      "interval_time": "dont_split",
+      "time_period": "date_range",
+      "start_date": "<window start, e.g. 2026-01-01 00:00:00>",
+      "last_days": 0,
+      "utc_offset": 0,
+      "expand": ["changelog", "transitions"],
+      "keep_raw_customfields": true
+    }
+  }]
+}]
+```
+
+A Jira Issue report table uses its own flat per-table shape, so the `extract_method` enum and the cursor-container rules in Incremental extraction don't apply to it: per-table `extract_method` is the literal `increment` (not `incremental`), and the date window is flat fields in `details` (`time_period`, `start_date`, `interval_by`) with no `date_range` container and no `incremental_field`. Keep every key as shown and change only `projects`, `target_table`, and `start_date`.
+
+A per-table block in another shape can be accepted and activated, and the run ends `succeeded` without calling Jira: `tasks` is empty, nothing is written, and `error_description` reads `Done With Warning: All tables are currently running. Wait until at least one table will end its loading and try again.` Check `bdi-flow.sh tasks <flow-id> <run-id>` after the first run rather than trusting the status. The same warning also has other causes (see `troubleshooting.md`).
+
+The run's JQL is built from `projects` and the date window only. The run is incremental from `start_date`, which advances to each run's end; a per-table `extract_method` of `all` is accepted but does not make it a full extract. `custom_query` is stored but not applied, so it does not filter the extract.
+
 ## Before you create or activate
 
 A quick pass over the body catches the silent-failure cases documented above:
 
 - A `merge` load has a merge key: at least one NOT NULL column flagged `is_key` when `modified_columns` is populated, or `modified_columns` left entirely empty so the loader derives the key from the source primary key — a populated-but-keyless merge re-appends rows on every incremental run with no error.
-- An incremental extract has both an `incremental_field` and one populated interval container — otherwise the write is rejected with HTTP 422.
+- An incremental extract, other than a Jira Issue report, has both an `incremental_field` and one populated interval container — otherwise the write is rejected with HTTP 422.
 - CDC uses `extract_method: log` — configured any other way it silently degrades to a full or incremental extract.
+- A Jira Issue report's per-table block keeps every key shown in Jira Issue report sources, with only `projects`, `target_table`, and `start_date` changed — another shape runs `succeeded` with no data.
 - `append` is paired with incremental extraction only for a genuinely append-only target — otherwise the table grows without bound.
+- A `regular` (custom-report) source names its report in `source.additional_settings.report`, using the connector's lowercase machine name from the examples repo — not the console's label. A body without it names no report and cannot run.
 - OAuth / browser-consent sources already exist in the console — they can't be created through the flow API.
 - Target string columns are sized to fit the longest source value they'll receive.
 - Target numeric columns keep the source's precision — use `DECIMAL`/`NUMERIC`, not `FLOAT`/`DOUBLE`, for money and other exact values.
@@ -189,7 +350,7 @@ A quick pass over the body catches the silent-failure cases documented above:
 
 ## Worked examples
 
-Three bodies to mirror. All create `disabled` (a source-to-target flow is forced disabled at create); activate with `bdi-flow.sh activate` once the source and target connections are reachable. Replace the `<...>` placeholders with real connection ids and names.
+Four bodies to mirror. All create `disabled` (a source-to-target flow is forced disabled at create); activate with `bdi-flow.sh activate` once the source and target connections are reachable. Replace the `<...>` placeholders with real connection ids and names.
 
 ### Native database source → Snowflake (full extract)
 
@@ -327,37 +488,146 @@ The schedule is `is_enabled: true` here, but the flow is still created `disabled
 
 ### Custom-report (SaaS) source → Snowflake
 
-A Shopify custom-report source appending into a single Snowflake table — `run_type: regular`. The one output table is named by `target.table_name`; `source.additional_settings` stays empty (its otherwise-mapped keys are forbidden here) and there is no `schemas[]` table selection.
+A Jira `project` report loaded into a single Snowflake table — `run_type: regular`, one river, one report. The report is named by `source.additional_settings.report`; the one output table by `target.table_name`; there is no `schemas[]` selection.
 
 ```json
 {
-  "name": "Shopify to Snowflake — customers",
+  "kind": "main_river",
   "type": "source_to_target",
+  "name": "Jira to Snowflake — project",
   "metadata": {
-    "description": "Append Shopify customers into Snowflake"
+    "description": "Jira Project custom report into Snowflake"
   },
-  "settings": {
-    "run_timeout_seconds": 43200
-  },
-  "schedulers": [],
   "properties": {
     "properties_type": "source_to_target",
     "source": {
-      "name": "shopify",
-      "connection_id": "<shopify connection id>",
+      "name": "jira",
+      "connection_id": "<jira connection id>",
       "run_type": "regular",
-      "additional_settings": {}
+      "cdc_settings": null,
+      "additional_settings": {
+        "connection_type": "jira",
+        "report": "project",
+        "extract_method": "all",
+        "time_period": "",
+        "start_date": null,
+        "end_date": null,
+        "utc_offset": 0,
+        "interval_time": "dont_split",
+        "keep_raw_customfields": false,
+        "use_strict_datatypes": false,
+        "is_fields_description_content_string": false,
+        "required_mapping_flag": false
+      }
     },
     "target": {
       "name": "snowflake",
       "connection_id": "<snowflake connection id>",
-      "loading_method": "append",
-      "table_name": "shopify_customers",
+      "table_name": "jira_project",
       "database_name": "DEMO_DB",
       "schema_name": "PUBLIC",
+      "loading_method": "overwrite",
+      "merge_method": "switch_tables",
       "additional_settings": {}
     },
     "schemas": []
-  }
+  },
+  "settings": {
+    "run_timeout_seconds": null,
+    "notification": {
+      "warning":       { "email": "{DEFAULT_EMAIL_GROUP}", "is_enabled": false, "execution_time_limit_seconds": null },
+      "failure":       { "email": "{DEFAULT_EMAIL_GROUP}", "is_enabled": false, "execution_time_limit_seconds": null },
+      "run_threshold": { "email": "{DEFAULT_EMAIL_GROUP}", "is_enabled": false, "execution_time_limit_seconds": 0 }
+    }
+  },
+  "schedulers": []
 }
 ```
+
+Notes on this body:
+
+- Use this shape for Jira only when the user asked for one named report. Otherwise the run-type precedence above makes Jira a `predefined_report` source (`support_predefined_reports: true`).
+- `kind: "main_river"` is present on every example in the repo.
+- `settings` is required — a body without it is rejected with HTTP 422.
+- The real examples also carry `target.single_table_settings` (column mapping), `target.file_zone_settings`, and a `fz_path` staging path in both `additional_settings` blocks. They are omitted here as the bare-bones first creation; `required_mapping_flag: false` leaves the loader to map columns itself. If a create 422s naming one of them, add it back from the connector's example.
+- `merge_method` alongside `loading_method: overwrite` is harmless.
+
+### Predefined-reports source → Snowflake
+
+The other SaaS shape: `run_type: predefined_report` ingests **all** of a connector's predefined reports in one river, one table block per report, each tagged `run_type_and_datasource: predefined_report` and named by `details.target_table`. An abbreviated Jira body:
+
+```json
+{
+  "kind": "main_river",
+  "type": "source_to_target",
+  "name": "Jira to Snowflake — all predefined reports",
+  "metadata": { "description": "All Jira predefined reports into Snowflake" },
+  "properties": {
+    "properties_type": "source_to_target",
+    "source": {
+      "name": "jira",
+      "connection_id": "<jira connection id>",
+      "run_type": "predefined_report",
+      "additional_settings": {
+        "connection_type": "jira",
+        "report": "project",
+        "extract_method": "all",
+        "required_mapping_flag": true,
+        "interval_time": "dont_split"
+      }
+    },
+    "target": {
+      "name": "snowflake",
+      "connection_id": "<snowflake connection id>",
+      "table_name": "<prefix>",
+      "database_name": "DEMO_DB",
+      "schema_name": "PUBLIC",
+      "loading_method": "merge",
+      "merge_method": "switch_tables",
+      "additional_settings": {}
+    },
+    "schemas": [
+      {
+        "name": "no_schema",
+        "tables": [
+          {
+            "run_type_and_datasource": "predefined_report",
+            "details": {
+              "is_selected": true,
+              "target_table": "project",
+              "table_name": "predefined_project",
+              "table_status": "tracked",
+              "extract_method": "all",
+              "interval_time": "dont_split",
+              "time_period": "date_range",
+              "start_date": "2026-06-09 00:00:00",
+              "last_days": 3
+            }
+          },
+          {
+            "run_type_and_datasource": "predefined_report",
+            "details": {
+              "is_selected": true,
+              "target_table": "issue",
+              "table_name": "predefined_issue",
+              "table_status": "tracked",
+              "extract_method": "increment",
+              "interval_type": "datetime",
+              "interval_by": "fields_updated",
+              "interval_time": "dont_split",
+              "time_period": "date_range",
+              "start_date": "2025-05-20 00:00:00",
+              "last_days": 3
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "schedulers": []
+}
+```
+
+Note the incremental table (`issue`) uses `extract_method: "increment"` with `interval_type`/`interval_by` — a different cursor grammar from the `date_range`/`running_number`/`epoch` containers a `multi_tables` database source uses. Read the connector's own example before assuming either applies.
+
+Before creating from this body, add the top-level `settings` block from the custom-report body above — a body without `settings` is rejected with HTTP 422.
